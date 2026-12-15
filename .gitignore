@@ -1,0 +1,36 @@
+# Local environments and secrets
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+configs/config.yaml
+*.pem
+*.key
+# Python build/test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+# Generated data/models/runtime (commit small manifests separately)
+/data/raw/
+/data/processed/
+/artifacts/
+/runtime/
+/logs/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+*.joblib
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
