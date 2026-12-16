@@ -4,7 +4,8 @@
 **Version:** 1.3 — proposed implementation baseline (team approval required)  
 **Revision date:** 2026-12-15  
 **Companion:** [PRD_v1.3.md](PRD_v1.3.md)  
-**Scope:** BTC/USDT spot reference-price paper simulation; ETH/USDT zero-shot only; no real orders.
+**Scope:** BTC/USDT spot direction classification; ETH/USDT zero-shot only; no real orders. **[Optional]** reference-price paper simulation and hourly worker.  
+**Scope update:** 2026-12-16. See [SCOPE.md](SCOPE.md). Items marked **[Optional]** are specified but not required for release.
 
 ## 1. Architecture and invariants
 
@@ -17,27 +18,34 @@ flowchart TD
   D --> E
   E --> F[Freeze candidates, calibrators and champion]
   F --> G[Locked BTC evaluation and aligned ETH evaluation]
-  G --> H[Reference backtest and reports]
-  C --> I[Hourly BTC worker]
-  F --> I
-  I --> J[Shared signal and position policy]
-  J --> K[SQLite append-only evidence and state]
-  B --> L[In-process reconciler]
-  L --> K
-  K --> M[Read-only Streamlit dashboard and CSV export]
+  G --> R[Saved reports]
+  R --> M[Read-only Streamlit dashboard]
+  C --> P[On-demand inference and signal policy]
+  F --> P
+  P --> M
+  G -.-> H[Optional: reference backtest]
+  C -.-> I[Optional: hourly BTC worker]
+  F -.-> I
+  I -.-> J[Optional: position policy]
+  J -.-> K[Optional: SQLite evidence and state]
+  B -.-> L[Optional: reconciler]
+  L -.-> K
+  K -.-> M
 ```
+
+Solid lines are core; dotted lines are optional.
 
 1. Single feature implementation and canonical bounded input context in offline/live paths. Labels generated offline; shared pure domain return/class functions only accept already-available prices and are allowed in reconciliation. Live model inference must not import offline labeling or training.
 2. Full regular hourly decision index before invalid sample filtering. Test data/labels may not influence training, hyperparameters, calibration, threshold or champion selection.
-3. Class prediction, confidence-gated signal, portfolio action, fixed-horizon outcome and simulated trade P&L are separate concepts. Shared signal and strategy code between backtest and worker.
-4. One independent hourly worker calls a reconciliation library; dashboard reads only. Persistence is SQLite with append-only audit history and transactional derived state. CSV is an export, not a second source of truth.
-5. Primary paper results are **idealized reference-price** results, not fillable quotes or real execution. A five-second grace and network/compute latency make the opening reference earlier than actual inference. The benchmark remains useful for a consistent research target; it does not prove trade feasibility. No prospective quote-based mode is required in v1.3.
+3. Class prediction, confidence-gated signal, portfolio action, fixed-horizon outcome and simulated trade P&L are separate concepts. Signal code is shared between evaluation and the dashboard. **[Optional]** Signal and strategy code shared between backtest and worker.
+4. The dashboard reads only. **[Optional]** One independent hourly worker calls a reconciliation library. Persistence is SQLite with append-only audit history and transactional derived state. CSV is an export, not a second source of truth.
+5. The on-demand prediction is made after its reference open and is never a fill. **[Optional]** Primary paper results are **idealized reference-price** results, not fillable quotes or real execution. A five-second grace and network/compute latency make the opening reference earlier than actual inference. The benchmark remains useful for a consistent research target; it does not prove trade feasibility. No prospective quote-based mode is required in v1.3.
 
 ## 2. Data ingestion (`src/data/fetcher.py`)
 
 | Field | Contract |
 |---|---|
-| Exchange / symbols | Binance public spot OHLCV via CCXT; `BTC/USDT`, `ETH/USDT`; only BTC worker. No alternate exchange substitution. |
+| Exchange / symbols | Binance public spot OHLCV via CCXT; `BTC/USDT`, `ETH/USDT`; live inference (and the **[Optional]** worker) is BTC only. No alternate exchange substitution. |
 | Interval / timestamp | 1h; UTC timezone-aware candle **open** timestamp; unique, sorted, exactly aligned to hour. End = open + 1h. |
 | OHLCV | finite positive O/H/L/C; finite volume >=0; High >= max(Open, Close), Low <= min(Open, Close), High >= Low. Invalid rows are explicitly flagged. |
 | Snapshot | Immutable versioned Parquet raw responses and canonical grid, source/symbol/timeframe, requested and returned bounds, retrieval UTC, data quality, SHA-256 and schema version. |
@@ -45,7 +53,9 @@ flowchart TD
 
 Backfill uses paginated requests with bounded timeout, rate-limit-aware retry/backoff, monotonic cursor and no-progress detection. Deduplicate identical observations; conflicting duplicates require same-source refetch, otherwise quarantine/invalidate and log. Reindex to complete UTC hourly grid. Refetch gaps; do not forward/backward-fill, fabricate bars, compress timeline or silently mix sources. Validate finalized OHLCV before use; fresh cached Binance data is allowed only for exact requested timestamp and source, with the finalized bar retrieved after its end plus grace. Cache cannot make stale data current.
 
-Closed feature row is eligible only at `as_of_utc >= candle_end + grace_seconds` and when source validation succeeds. Active bar fields never enter features. Separate `get_reference_open(asset, open_time, as_of_utc)` returns a validated positive open (including the newly started bar's Open once available), its source and observed-at timestamp, or unavailable; it must not expose active High/Low/Close/Volume to feature generation. A late or revised exchange observation is logged with source provenance; snapshots already used for frozen experiments remain immutable. First accepted reference open is recorded with retrieval metadata and never silently overwritten.
+Closed feature row is eligible only at `as_of_utc >= candle_end + grace_seconds` and when source validation succeeds. Active bar fields never enter features.
+
+**[Optional]** Separate `get_reference_open(asset, open_time, as_of_utc)` returns a validated positive open (including the newly started bar's Open once available), its source and observed-at timestamp, or unavailable; it must not expose active High/Low/Close/Volume to feature generation. A late or revised exchange observation is logged with source provenance; snapshots already used for frozen experiments remain immutable. First accepted reference open is recorded with retrieval metadata and never silently overwritten.
 
 Offline and live fixtures include missing, malformed, flat, duplicate, conflicting and active rows. Provider exceptions are classified (timeout, rate limit, invalid response, missing data) and do not trigger alternate-source substitution.
 
@@ -109,7 +119,7 @@ Encode target 0/1/2 for all; map columns using actual `classes_` and validate ex
 
 ### 5.3 Concrete OOF calibration and champion protocol
 
-1. Use folds 1–2 for predeclared development-only hyperparameter comparison (fixed primary defaults acceptable; optional search grid recorded before running). Choose per-model parameters by mean fold multiclass log-loss, ties simpler config then stable order. Do not use later folds for hyperparameter changes.
+1. Use folds 1–2 for the required, predeclared, development-only hyperparameter comparison. Record the grid (`models.tuning_grid` in config) before running and report every configuration's score. The parameters in 5.2 are the starting point and are part of the grid. Choose per-model parameters by mean fold multiclass log-loss, ties simpler config then stable order. Do not use later folds for hyperparameter changes.
 2. Generate strictly chronological OOF predictions on folds 3, 4, 5 using frozen candidate parameters, fold-local preprocessing and the purge. Training for each fold can use earlier valid development labels; each OOF row is unseen by its base model. Purge labels crossing subsequent role boundaries.
 3. For each candidate, fit a single multiclass temperature calibrator on naturally distributed OOF probabilities of folds 3–4. Fixed default: clip p to epsilon=1e-12, normalize, use `softmax(log(p)/T)`; choose T by minimizing multiclass log-loss on bounded T in [0.05,20], deterministic scalar optimization. Persist T, class mapping and fitting date range. Identity (T=1) is baseline reporting only unless predeclared as a separate candidate; numerical/calibration failure disables that candidate's calibrated signal. Fold 5 labels never fit the calibrator.
 4. On fold 5 calibrated predictions, apply argmax-first policy. For each candidate threshold compute combined directional precision, coverage, BUY/SELL precision/counts. Feasibility: coverage >=0.10 and total signals >=100. Choose maximum combined directional precision, ties higher coverage then higher threshold; record all grid scores. Preferred 0.42–0.45 and 10–15% coverage are exploratory, not selection constraints. Report BUY-specific weakness even when combined precision is high.
@@ -122,7 +132,7 @@ Validate finite nonnegative probabilities, sum approximately 1 (tolerance 1e-9),
 
 ### 5.5 Artifact (`src/models/bundle.py`)
 
-Trusted local versioned joblib bundle plus JSON manifest: actual fitted base estimator/pipeline, actual fitted calibrator (temperature and method), feature names/order/version/hash and W/M, target/version and class encoding, threshold grid/constraints/selection results/selected threshold or null, model candidate/parameters/weighting, OOF roles and dates, train decision range/last target endpoint, source and symbol, config/data hash, git commit, dependency/runtime versions, seed, development metrics, experiment/freeze ID and artifact SHA-256. Put hash in external manifest (not recursive self-hash). Keep test metrics in immutable separate report referencing frozen artifact hash, not rewritten bundle. Validate expected schema/config/model compatibility and hash; do not load untrusted serialized artifacts. No fabricated metrics. Manual promotion at cycle boundary only when FLAT and no pending intent; preserve older per-prediction target settings for reconciliation.
+Trusted local versioned joblib bundle plus JSON manifest: actual fitted base estimator/pipeline, actual fitted calibrator (temperature and method), feature names/order/version/hash and W/M, target/version and class encoding, threshold grid/constraints/selection results/selected threshold or null, model candidate/parameters/weighting, OOF roles and dates, train decision range/last target endpoint, source and symbol, config/data hash, git commit, dependency/runtime versions, seed, development metrics, experiment/freeze ID and artifact SHA-256. Put hash in external manifest (not recursive self-hash). Keep test metrics in immutable separate report referencing frozen artifact hash, not rewritten bundle. Validate expected schema/config/model compatibility and hash; do not load untrusted serialized artifacts. No fabricated metrics. **[Optional]** Manual promotion at cycle boundary only when FLAT and no pending intent; preserve older per-prediction target settings for reconciliation.
 
 ## 6. Evaluation (`src/evaluation/`)
 
@@ -136,9 +146,11 @@ ETH zero-shot: apply frozen BTC champion and same pipeline/calibrator/threshold 
 
 ### Uncertainty
 
-Use paired moving-block bootstrap over original chronological hourly grid, retaining invalid slots/masks (do not compress gaps). Primary block length 24 hours, sensitivity 4 and 72 hours, 2,000 repetitions, seed 42, percentile 95% CI. Draw same blocks for paired candidates; ignore invalid samples after resampling; disclose degenerate replicates (e.g. missing classes). Classification metric differences and mean hourly strategy equity-return differences are primary. Resampled return sequences are not new executable strategies; do not claim independent trades or precise drawdown uncertainty from arbitrary stitching. McNemar optional supplementary only; overlapping labels undermine its independence assumptions and it is not a test of AUC differences.
+Use paired moving-block bootstrap over original chronological hourly grid, retaining invalid slots/masks (do not compress gaps). Primary block length 24 hours, sensitivity 4 and 72 hours, 2,000 repetitions, seed 42, percentile 95% CI. Draw same blocks for paired candidates; ignore invalid samples after resampling; disclose degenerate replicates (e.g. missing classes). Classification metric differences are primary, as are **[Optional]** mean hourly strategy equity-return differences. Resampled return sequences are not new executable strategies; do not claim independent trades or precise drawdown uncertainty from arbitrary stitching. McNemar optional supplementary only; overlapping labels undermine its independence assumptions and it is not a test of AUC differences.
 
-### Reference-price strategy (`src/domain/strategy.py`, `src/evaluation/backtest.py`)
+### [Optional] Reference-price strategy (`src/domain/strategy.py`, `src/evaluation/backtest.py`)
+
+This whole subsection is optional. To report it on the locked test, its code and cost scenarios must be merged and predeclared in the freeze manifest before the test is opened; a backtest run on the locked period afterwards is labelled exploratory.
 
 Use one state machine for backtest and live simulation. It consumes timestamped signals, clock ticks, valid reference opens and explicit events; never reads future prices when deciding. States: FLAT, PENDING_ENTRY, LONG, PENDING_EXIT. Entry/exit intent contains intended reference time, associated prediction ID if any, trade ID, frozen cost/config version and reason. Historical replay processes each chronological decision/clock tick, even when prediction features are invalid.
 
@@ -160,9 +172,22 @@ Fee basis = quote notional; adverse entry fill `P_ref*(1+s)`, exit `P_ref*(1-s)`
 
 Start test FLAT. For normal fixed horizon, entry at t+1 and deadline at t+4. Predeclare common economic interval from the first test decision's next-open reference to the last test decision's next-open reference (terminal boundary). Score the final decision for classification, but do not initiate a new entry at the terminal boundary; process due exits and permitted SELL exits there, then mark remaining positions using that terminal reference Open and disclose open/pending state. Cancel still-pending entry intents at end and disclose; no new trades after window. Optional later liquidation is a separately labeled report. Compare cash-only, buy-and-hold (same initial capital, first reference entry and entry costs, same terminal mark convention and exit costs only if liquidated), and simple EMA12>EMA26 BUY / EMA12<EMA26 SELL / equality HOLD rule through same engine and dates. Begin equity at initial capital before first trade; mark intermediate hours with validated closed-candle closes, final equity with common terminal reference Open. If common start or terminal reference is invalid, report incomplete comparison rather than shift one benchmark silently. Base fees/slippage plus higher-cost scenario (0.20% fee, 0.10% slippage per side) and zero-cost diagnostic; preserve base selected model/signals/threshold. No latency-aware executable backtest claim; quote-based prospective mode and matching historical sub-hour replay future work.
 
-## 7. Runtime and persistence (`src/live/`, `src/storage/`)
+## 7. Runtime and persistence (`app/`, `src/live/`, `src/storage/`)
 
-### 7.1 Timing and worker
+Section 7.0 is core. Sections 7.1–7.3 are **[Optional]**.
+
+### 7.0 Core dashboard and on-demand inference (`app/dashboard.py`)
+
+Read-only Streamlit app with two views and no database.
+
+1. **Saved results:** committed report files (class metrics, confusion matrix, reliability diagram, baselines, explainability, ETH), model version and hash, threshold or probability-only. Before the locked evaluation these are development results and are labelled so.
+2. **Latest prediction:** on page load or refresh, take the expected latest closed BTC candle (`as_of >= candle_end + grace`), call `fetch_closed_window`, `transform_latest`, `predict_calibrated` and `emit_signal`. Show the probabilities, class, signal and reason, candle time, the 17 features, a price chart and the outcome window (scheduled decision to three hours later, which has already started).
+
+The prediction is computed in memory, never stored, and labelled as not evidence and not advice. Stale, missing, invalid or unreachable data, or a missing or hash-mismatched artifact, shows the reason and no prediction; saved results stay visible. Page reruns never write, train or schedule.
+
+**Deployment:** the model bundle stays out of Git. Fetch it from a team-controlled release or storage location and verify its SHA-256 against the committed manifest before loading. PR-10 chooses the host and must test that it can reach Binance public market data: some cloud and US-hosted servers receive HTTP 451 from `api.binance.com`. Binance documents `data-api.binance.vision` for public market data. Check that the host and its region comply with Binance's terms, and do not route around a restriction with a proxy.
+
+### 7.1 [Optional] Timing and worker
 
 One Linux host/process scheduler, UTC. Run once shortly after every hour (default grace 5s), bounded retries, exclusive non-overlap lock, no second reconciliation daemon. Worker uses injected clock/market provider. BTC only. `scheduled_decision_time_utc = feature_open + 1h`; actual generation and record times separately. Default deadline is scheduled +120s; only persist new predictions if correct expected closed candle, valid schema and probability, actual record time before deadline and fixed outcome maturity. A late/missed cycle is logged, never backfilled as live. No fallback to previous feature row. No auto-retraining. New models promoted only at flat/no pending state and cycle boundary after artifact validation.
 
@@ -175,7 +200,7 @@ Sequence:
 
 Expected cycle identity `(exchange, asset, timeframe, scheduled_decision_time_utc)`; one successful prediction per cycle independent of model version. Prediction ID deterministically derived from cycle key. Intent/trade/event IDs deterministic by originating cycle or mandatory deadline + trade ID + event type. Reference outcome maturity = `feature_open+4h` (3h after scheduled decision); only calculate once required intervening closed bars and Open[t+4] available. Missing inputs remain pending, log retries; if inputs are still unavailable at reconciliation at or after maturity+24h, append terminal UNAVAILABLE outcome (no return/class) and disclose. If complete valid inputs are available at the first delayed reconciliation, record VALID with actual late observation time. Never replace terminal rows; a later correction is an explicit audit event and revised analysis is separate. Every prediction uses its own stored target version/tau and source (not current config). Outcome results include all emitted HOLD, ignored BUY/SELL and no-action predictions.
 
-### 7.2 SQLite contract (`src/storage/repository.py`)
+### 7.2 [Optional] SQLite contract (`src/storage/repository.py`)
 
 Use stdlib sqlite3 with migrations, foreign keys enabled, WAL mode on local persistent disk, busy timeout and a single worker writer; dashboard read-only connection. Unique constraints plus transaction commit/rollback protect partial writes. Prediction/action/state atomicity, reconcile event/state atomicity, and idempotent retries tested with fault injection. Append-only audit tables never UPDATE/DELETE existing rows; mutable derived `position_state` is transactionally maintained and rebuildable from audit events. Snapshot exports read within a consistent transaction; no concurrent CSV writer. Back up DB using SQLite backup API and verify restore.
 
@@ -191,7 +216,7 @@ Use stdlib sqlite3 with migrations, foreign keys enabled, WAL mode on local pers
 
 Export four research files `predictions.csv`, `outcomes.csv`, `paper_trades.csv`, `worker_status.csv` and optional `equity_marks.csv`, corrections plus manifest. Store UTC timestamps consistently in ISO-8601 (Z), serialize prices consistently, enforce class/probability/cash constraints. Missing reference data remain explicit; do not label fixed-horizon gross return as trade net P&L. Keep a unique strategy run ID/config snapshot for separate staging, test and forward experiments; isolated DBs, not mixed ledgers.
 
-### 7.3 Dashboard (`app/dashboard.py`)
+### 7.3 [Optional] Worker evidence views on the dashboard
 
 Read-only view of latest scheduled/actual valid prediction, stale warning if expected cycle missing, probabilities, argmax/signal/reason/action, theta and active model, BTC candle chart and selected 17 features (persist exact feature snapshot/hash alongside prediction; chart reads validated cached closed candles or a read-only snapshot, never recompute independent formulas), valid/pending/unavailable fixed-horizon outcomes, as-recognized reference-price equity from stored hourly marks and position state, costs, metrics, last heartbeat and missed/error cycles. Label reference fills, estimated costs, unclosed positions, no-feasible-threshold and N/A metrics. No writes, scheduling or trading from browser. Test dashboard reruns and DB read concurrency.
 
@@ -201,18 +226,19 @@ PR-01 must freeze signatures and types before parallel coding; names below are p
 
 | Module | Interface / responsibility |
 |---|---|
-| data/fetcher.py | `fetch_history(request) -> Snapshot`; `fetch_closed_window(asset, expected_open, as_of, config) -> CandleGrid`; `get_reference_open(...) -> ReferenceOpenResult` |
+| data/fetcher.py | `fetch_history(request) -> Snapshot`; `fetch_closed_window(asset, expected_open, as_of, config) -> CandleGrid`; **[Optional]** `get_reference_open(...) -> ReferenceOpenResult` |
 | domain/target.py + data/labeling.py | `classify_return(entry, exit, tau) -> TargetResult`; `build_labels(grid, decision_index, config) -> LabelFrame` |
 | data/splits.py | `make_splits(decision_index, target_end, config) -> SplitManifest` (complete-grid indices; validity filters afterward) |
 | features/pipeline.py | `FeaturePipeline.transform(grid) -> FeatureFrame`; `transform_latest(grid, expected_open) -> FeatureRowResult` |
 | models/trainer.py + calibration.py + bundle.py | `train_candidates(features, labels, splits, config) -> CandidateBundles`; `load_bundle(path, manifest) -> ModelBundle`; `predict_calibrated(bundle, feature_row) -> ProbabilityResult` |
 | domain/signal.py | `emit_signal(probabilities, theta, config) -> SignalDecision` |
-| domain/strategy.py | `transition(state, event, config) -> (new_state, events)`; pure deterministic state machine |
-| evaluation/metrics.py + backtest.py + explainability.py | evaluate frozen outputs, run replay using shared strategy, baseline/uncertainty/attribution reports |
-| storage/repository.py | migrate, atomic prediction/action/state and reconcile/event/state commit, read views, backup/export; IDs and constraints |
-| live/reconciler.py | `reconcile_matured_outcomes(...)`, `reconcile_pending_trades(...)`; no separate scheduler |
-| live/worker.py | `run_cycle(clock, provider, repository, bundle_loader, config) -> CycleResult` |
-| app/dashboard.py | read views, charts and health only |
+| domain/strategy.py | **[Optional]** `transition(state, event, config) -> (new_state, events)`; pure deterministic state machine |
+| evaluation/metrics.py + explainability.py | evaluate frozen outputs; baseline/uncertainty/attribution reports |
+| evaluation/backtest.py | **[Optional]** run replay using shared strategy |
+| storage/repository.py | **[Optional]** migrate, atomic prediction/action/state and reconcile/event/state commit, read views, backup/export; IDs and constraints |
+| live/reconciler.py | **[Optional]** `reconcile_matured_outcomes(...)`, `reconcile_pending_trades(...)`; no separate scheduler |
+| live/worker.py | **[Optional]** `run_cycle(clock, provider, repository, bundle_loader, config) -> CycleResult` |
+| app/dashboard.py | saved results, on-demand inference and charts; never writes (**[Optional]** database views and health) |
 
 ```text
 cryptopulse-ml/
@@ -224,23 +250,23 @@ cryptopulse-ml/
   requirements.txt          # pinned in PR-01 after environment verification
   pyproject.toml            # tooling and package configuration
   src/
-    domain/                 # types, target, signal, strategy
+    domain/                 # types, target, signal; optional: strategy
     data/                   # fetcher, labeling, splits
     features/pipeline.py
     models/                 # trainer, calibration, bundle
-    evaluation/             # metrics, backtest, explainability, report CLI
-    storage/repository.py
-    live/                   # worker, reconciler
+    evaluation/             # metrics, explainability, report CLI; optional: backtest
+    storage/repository.py    # optional
+    live/                   # optional: worker, reconciler
   app/dashboard.py
   tests/{unit,integration,fixtures}/
   data/{raw,processed}/      # generated, ignored; versioned snapshot manifests
   artifacts/                # generated, ignored; trusted manifests/hashes
   reports/{figures,metrics}/ # generated; selected reproducible summaries committed
-  runtime/                  # SQLite, locks, exports; persistent, ignored
-  deploy/                   # runbook and scheduler setup in PR-11
+  runtime/                  # optional: SQLite, locks, exports; persistent, ignored
+  deploy/                   # dashboard runbook (PR-10); optional scheduler setup (PR-11)
 ```
 
-Config example is [../configs/config.example.yaml](../configs/config.example.yaml). Copy to environment config, validate and hash once; freeze semantic settings per experiment. Do not duplicate feature constants/thresholds across modules; artifact-bound config wins for inference/reconciliation. Model parameters above are initial frozen defaults unless approved development-only changes. PR-01 establishes exact Python/dependency pins, CLI commands and config validation; avoid guessing version compatibility. Suggested command interfaces: `python -m src.data.fetcher`, `python -m src.models.trainer`, `python -m src.evaluation.report`, `python -m src.live.worker`, `streamlit run app/dashboard.py`; PRs must implement/document flags and exit codes. No actual code is shipped in this documentation baseline.
+Config example is [../configs/config.example.yaml](../configs/config.example.yaml). Copy to environment config, validate and hash once; freeze semantic settings per experiment. Do not duplicate feature constants/thresholds across modules; artifact-bound config wins for inference/reconciliation. Model parameters above are initial defaults; the values used come from the required development-only comparison (5.3) and are then frozen. PR-01 establishes exact Python/dependency pins, CLI commands and config validation; avoid guessing version compatibility. Suggested command interfaces: `python -m src.data.fetcher`, `python -m src.models.trainer`, `python -m src.evaluation.report`, `streamlit run app/dashboard.py`, and **[Optional]** `python -m src.live.worker`; PRs must implement/document flags and exit codes. No actual code is shipped in this documentation baseline.
 
 ## 9. Verification and release gates
 
@@ -248,9 +274,11 @@ Config example is [../configs/config.example.yaml](../configs/config.example.yam
 - Label: exact +/-tau HOLD, 09:00 candle to 10:00/13:00 references, invalid gap/last rows, t+4 Open allowed only as reference, shared outcome mapping.
 - Feature: 17 ordered finite columns for valid row; no future dependency; flat/invalid edges; gap warm-up; bounded suffix parity with actual offline/live computation.
 - Split/training: boundary endpoint assertions for training, OOF roles, calibration and selection; test buffer excluded as decisions; fold-local fitting; natural priors; class mapping, no feasible threshold, calibration fitting disjoint from selection; frozen manifest before test. Perturb future labels and verify earlier training artifacts/predictions unchanged.
-- Strategy: exact three hours, early SELL, BUY while LONG, SELL while FLAT, no same-timestamp reentry, quote-fee budget, cost arithmetic, missing pending entry cancellation, unresolved exit, timeout without valid inference, downtime recovery; open end positions visible.
-- Persistence/worker: duplicate/concurrent cycle, crash after insert/before commit and after commit, restart idempotence, no stale or late prediction, independent timeout/reconcile on fetch/model failure, per-prediction target version, model promotion only flat, dashboard no writes.
-- Evidence: offline CI green and deterministic fixtures, staging smoke and rollback/backup restore, one locked BTC run + aligned ETH, actual metrics even if targets fail, no real orders. Forward evidence: 72 consecutive on-time predictions with UTC recorded times and exactly one valid mature outcome per ID; keep running through final +3h maturity (and retry window if needed). If data gaps/failures prevent valid evidence, report incomplete or restart consecutive count; never fabricate. Release notes distinguish research/demo acceptance from economic success.
+- Dashboard: on-demand prediction matches offline inference on the same window; stale, unreachable and bad-artifact states; reruns write nothing.
+- **[Optional]** Strategy: exact three hours, early SELL, BUY while LONG, SELL while FLAT, no same-timestamp reentry, quote-fee budget, cost arithmetic, missing pending entry cancellation, unresolved exit, timeout without valid inference, downtime recovery; open end positions visible.
+- **[Optional]** Persistence/worker: duplicate/concurrent cycle, crash after insert/before commit and after commit, restart idempotence, no stale or late prediction, independent timeout/reconcile on fetch/model failure, per-prediction target version, model promotion only flat, dashboard no writes.
+- Evidence: offline CI green and deterministic fixtures, deployed dashboard smoke test, one locked BTC run + aligned ETH, actual metrics even if targets fail, no real orders. Release notes distinguish research/demo acceptance from economic success.
+- **[Optional]** Forward evidence: staging smoke and rollback/backup restore; 72 consecutive on-time predictions with UTC recorded times and exactly one valid mature outcome per ID; keep running through final +3h maturity (and retry window if needed). If data gaps/failures prevent valid evidence, report incomplete or restart consecutive count; never fabricate.
 
 ## 10. Technical references
 
@@ -258,6 +286,7 @@ Config example is [../configs/config.example.yaml](../configs/config.example.yam
 - scikit-learn TimeSeriesSplit: https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html
 - scikit-learn calibration: https://scikit-learn.org/stable/modules/calibration.html
 - SHAP TreeExplainer: https://shap.readthedocs.io/en/stable/generated/shap.TreeExplainer.html
-- Python sqlite3: https://docs.python.org/3/library/sqlite3.html
+- **[Optional]** Python sqlite3: https://docs.python.org/3/library/sqlite3.html
+- Binance market-data-only endpoint: https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only
 
 References support library behavior, not project accuracy or profitability. Test the selected dependency versions in PR-01. The project is a specification; measured performance and runtime correctness remain unverified until implemented.

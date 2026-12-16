@@ -12,7 +12,7 @@ Branch protection for private repositories and deployment-environment features d
 
 ## Issues and branches
 
-Create one issue per planned PR in `docs/PR_PLAN.md`, assign A/B and add labels such as `phase-1`, `data`, `ml`, `runtime`, `testing`, `blocked`. Use GitHub issue/PR links rather than assuming planned IDs equal GitHub's numeric IDs. Suggested project board: Backlog -> Ready -> In Progress -> Review -> Merged -> Verified. A dependency must be merged before its consumer merges; develop against test fakes while blocked.
+Create one issue per planned PR in `docs/PR_PLAN.md`, assign A/B and add labels such as `core`, `optional`, `phase-1`, `data`, `ml`, `runtime`, `testing`, `blocked`. Use GitHub issue/PR links rather than assuming planned IDs equal GitHub's numeric IDs. Suggested project board: Backlog -> Ready -> In Progress -> Review -> Merged -> Verified. A dependency must be merged before its consumer merges; develop against test fakes while blocked.
 
 ```bash
 git switch main
@@ -35,9 +35,13 @@ Open a draft PR from your branch to main, then mark ready when tests/evidence ar
 
 ## Staging and deployment
 
-Do not automatically deploy incomplete modules after each PR. Early PRs validate via CI. Once PR-11 provides an integrated service, deploy only reviewed green main revisions to staging; use an isolated DB, fixture/development bundle and no final-evidence counters. Use one Linux host with persistent SQLite storage, one hourly scheduler, dashboard separate from worker, and documented backup/rollback. Never run two workers against the same ledger. Exact host choice and setup commands are implemented/tested in PR-11. If GitHub environments are supported, use staging/final environment controls; otherwise manually record independent deployment approval.
+Do not automatically deploy incomplete modules after each PR. Early PRs validate via CI. PR-10 deploys the dashboard with a labelled development artifact; PR-15 deploys the frozen champion and locked results after the reviewed freeze and locked report. Deploy only reviewed green main revisions. Verify the artifact hash, record a smoke test and roll back by redeploying the previous commit. Exact host choice and setup commands are implemented/tested in PR-10. If no feasible trading threshold, deploy probability-only. No automatic real orders, paid service or unreviewed auto-retraining.
 
-Promotion for the final forward test requires reviewed frozen artifact, manifest and locked report. Capture commit/artifact/config hashes, host and UTC start; verify health/heartbeat, database restore and read-only dashboard. Stop old worker before replacing code; keep DB schema compatible with rollback or restore tested backup. Do not rewrite historical audit events. Rollback during forward testing is documented as interruption or new run where config/model changes. If no feasible trading threshold, deploy probability-only. No automatic real orders, paid service or unreviewed auto-retraining.
+### [Optional] Worker deployment and forward test
+
+Once PR-11 provides an integrated worker, deploy only reviewed green main revisions to staging; use an isolated DB, fixture/development bundle and no final-evidence counters. Use one Linux host with persistent SQLite storage, one hourly scheduler, dashboard separate from worker, and documented backup/rollback. Never run two workers against the same ledger. If GitHub environments are supported, use staging/final environment controls; otherwise manually record independent deployment approval.
+
+Promotion for the final forward test requires reviewed frozen artifact, manifest and locked report. Capture commit/artifact/config hashes, host and UTC start; verify health/heartbeat, database restore and read-only dashboard. Stop old worker before replacing code; keep DB schema compatible with rollback or restore tested backup. Do not rewrite historical audit events. Rollback during forward testing is documented as interruption or new run where config/model changes.
 
 ## Data, artifact and test discipline
 
@@ -45,4 +49,4 @@ Commit code, small synthetic fixtures, approved configs, schema/migration files,
 
 ## Definition of done
 
-Issue acceptance criteria satisfied; contract updated if needed; unit/integration tests and relevant smoke evidence pass; independent review complete; main green; reproducibility and limitation notes present. Deployment verification applies only to integrated deployable service PRs. Record blockers and failures accurately. Use `docs/PHASES.md` and `docs/PR_PLAN.md` as delivery authority alongside approved PRD/architecture.
+Issue acceptance criteria satisfied; contract updated if needed; unit/integration tests and relevant smoke evidence pass; independent review complete; main green; reproducibility and limitation notes present. Deployment verification applies to PR-10, PR-15 and the optional worker PRs. Record blockers and failures accurately. Use `docs/SCOPE.md`, `docs/PHASES.md` and `docs/PR_PLAN.md` as delivery authority alongside approved PRD/architecture.
