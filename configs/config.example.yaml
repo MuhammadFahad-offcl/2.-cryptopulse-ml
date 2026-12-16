@@ -53,6 +53,10 @@ validation:
   bootstrap_confidence: 0.95
 
 models:
+  tuning_grid: # required; compared on validation.tuning_folds by mean log-loss; agree before running
+    lr: {C: [0.01, 0.1, 1.0]}
+    rf: {max_depth: [4, 6, 8], min_samples_leaf: [25, 50]}
+    xgb: {max_depth: [3, 4, 5], learning_rate: [0.01, 0.03, 0.1]}
   primary_class_weighting: none
   allow_weighted_experiments: false # separate approved development experiment
   lr: {C: 0.1, max_iter: 2000, solver: lbfgs, class_weight: null}
@@ -75,6 +79,7 @@ signals:
   probability_sum_atol: 1.0e-9
   # Selected theta and fitted calibrator are artifact outputs, not mutable config.
 
+# [Optional] used by the backtest (PR-07)
 costs:
   exchange_fee_per_side: 0.001
   slippage_per_side: 0.0005
@@ -83,6 +88,7 @@ costs:
   stress_fee_per_side: 0.002
   stress_slippage_per_side: 0.001
 
+# [Optional] PR-07
 backtest:
   execution_mode: REFERENCE_ONLY
   initial_capital_usdt: 10000.0
@@ -96,6 +102,7 @@ backtest:
   terminal_policy: mark_to_market
   sharpe_annualization_hours: 8760
 
+# [Optional] PR-09/11/14, except local_feature_inference_target_seconds and auto_retrain (core)
 worker:
   prediction_deadline_seconds: 120
   outcome_terminal_timeout_hours: 24

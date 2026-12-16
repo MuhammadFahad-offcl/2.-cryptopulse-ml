@@ -1,6 +1,6 @@
 # v1.2 -> v1.3 revision notes
 
-Proposed decisions for both developers to approve before implementation. v1.2 remains unchanged; v1.3 supersedes it as the active baseline once accepted. Core assets, timeframe, 17 features, three classes and models, 85/15 holdout, 5 folds, 4-row purge, 0.40% label threshold, confidence grid, spot-only simulation and dashboard remain intact.
+Proposed decisions for both developers to approve before implementation. v1.3 supersedes v1.2 as the active baseline once accepted; v1.2 is not stored in this repository. Core assets, timeframe, 17 features, three classes and models, 85/15 holdout, 5 folds, 4-row purge, 0.40% label threshold, confidence grid, spot-only simulation and dashboard remain intact.
 
 | Risk / ambiguity in v1.2 | v1.3 decision | Cost / trade-off |
 |---|---|---|
@@ -20,3 +20,15 @@ Proposed decisions for both developers to approve before implementation. v1.2 re
 | Two-person integration | Typed contracts, module ownership, PR dependencies, CI and reviewed release gates | Bootstrap before parallel work |
 
 Unresolved empirical questions: Binance data availability and revisions, dependency version compatibility, actual class frequencies, calibration quality, strategy performance, local latency, data continuity and long-run market behavior. These cannot be eliminated by documentation; each has a test or reporting gate. Operational demo is not financial product readiness. Team must decide repository visibility, Python/package pins, deployment host and actual UTC experiment dates in PR-01/02. No implementation or deployment was performed while preparing these docs.
+
+## Scope update (2026-12-16)
+
+The team's focus is data preprocessing, model training, tuning and evaluation. The table above records the original v1.3 decisions; rows about the strategy, database or worker now apply to optional work.
+
+| Change | Detail |
+|---|---|
+| Core and optional split | [SCOPE.md](SCOPE.md). Backtest, SQLite, worker and 72-hour evidence are optional, not removed |
+| Tuning required | The folds 1–2 hyperparameter comparison was optional; it is now required, with a proposed grid in the config |
+| Signal policy separated | PR-05 keeps the signal policy; the position engine moved to optional PR-07 |
+| Core dashboard | No database or worker: saved results plus an on-demand prediction that is never stored (architecture 7.0) |
+| Deployment | The dashboard is deployed in PR-10 and updated in PR-15 |
